@@ -10,4 +10,4 @@ not_found_handling = "single-page-application"
 [[d1_databases]]
 binding = "DB"
 database_name = "cfh-digital-pos-2-db"
-database_id = "GANTI_DENGAN_DATABASE_ID_D1"
+database_id = "33686849-57cf-436b-9b31-1ffd49e7de5c"
