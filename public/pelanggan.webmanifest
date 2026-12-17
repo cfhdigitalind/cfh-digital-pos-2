@@ -1,0 +1,9 @@
+{
+  "name": "CFH DIGITAL Pelanggan",
+  "short_name": "CFH Pelanggan",
+  "start_url": "/pelanggan",
+  "display": "standalone",
+  "background_color": "#f3f5f9",
+  "theme_color": "#101828",
+  "description": "Belanja dan kumpulkan poin CFH DIGITAL"
+}
