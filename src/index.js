@@ -159,6 +159,25 @@ export default {
     if(!['applicator','owner','admin','manager'].includes(u.role))return json({error:'Kasir tidak dapat mengubah produk.'},403);const b=await body(req),branch=['owner','applicator'].includes(u.role)?Number(b.branch_id||u.branch_id):u.branch_id;if(!allowedBranch(u,branch))return json({error:'Akses cabang ditolak.'},403);if(!b.name||Number(b.price)<0)return json({error:'Nama dan harga produk wajib benar.'},400);
     await env.DB.prepare('INSERT INTO products(name,sku,barcode,price,cost,stock,branch_id) VALUES(?,?,?,?,?,?,?)').bind(b.name,b.sku||'',b.barcode||'',Number(b.price)||0,Number(b.cost)||0,Number(b.stock)||0,branch).run();await log(env.DB,u,'CREATE_PRODUCT',b.name);return json({ok:true});
    }
+   if(path==='/api/customer-orders'&&req.method==='GET'){
+    if(!['applicator','owner','admin','manager'].includes(u.role))return json({error:'Tidak memiliki izin melihat pesanan pelanggan.'},403);
+    const branch=url.searchParams.get('branch')||u.branch_id;if(!allowedBranch(u,branch))return json({error:'Akses cabang ditolak.'},403);
+    const rows=await env.DB.prepare("SELECT o.*,b.name branch_name,c.name customer_name,c.phone customer_phone FROM customer_orders o JOIN branches b ON b.id=o.branch_id JOIN customers c ON c.id=o.customer_id WHERE o.branch_id=? ORDER BY CASE o.status WHEN 'menunggu' THEN 0 WHEN 'diproses' THEN 1 ELSE 2 END,o.id DESC LIMIT 200").bind(branch).all();
+    const orders=[];for(const o of rows.results){const items=await env.DB.prepare('SELECT product_name,price,quantity,line_total FROM customer_order_items WHERE order_id=? ORDER BY id').bind(o.id).all();orders.push({...o,items:items.results});}
+    return json({orders});
+   }
+   const customerOrderMatch=path.match(/^\/api\/customer-orders\/(\d+)$/);
+   if(customerOrderMatch&&req.method==='PUT'){
+    if(!['applicator','owner','admin','manager'].includes(u.role))return json({error:'Tidak memiliki izin mengubah pesanan pelanggan.'},403);
+    const id=Number(customerOrderMatch[1]),b=await body(req),status=String(b.status||'');
+    if(!['menunggu','diproses','selesai','dibatalkan'].includes(status))return json({error:'Status pesanan tidak valid.'},400);
+    const order=await env.DB.prepare('SELECT * FROM customer_orders WHERE id=?').bind(id).first();if(!order)return json({error:'Pesanan tidak ditemukan.'},404);
+    if(!allowedBranch(u,order.branch_id))return json({error:'Akses cabang ditolak.'},403);
+    if(order.status==='selesai'||order.status==='dibatalkan')return json({error:'Pesanan yang sudah selesai atau dibatalkan tidak dapat diubah.'},400);
+    await env.DB.prepare('UPDATE customer_orders SET status=? WHERE id=?').bind(status,id).run();
+    await log(env.DB,u,'UPDATE_CUSTOMER_ORDER','Pesanan pelanggan #'+id+' menjadi '+status);
+    return json({ok:true,id,status});
+   }
    if(path.startsWith('/api/products/')&&req.method==='DELETE'){
     if(!['owner','admin','manager'].includes(u.role))return json({error:'Tidak memiliki izin.'},403);const id=Number(path.split('/').pop()),p=await env.DB.prepare('SELECT * FROM products WHERE id=?').bind(id).first();if(!p||!allowedBranch(u,p.branch_id))return json({error:'Produk tidak ditemukan.'},404);await env.DB.prepare('UPDATE products SET active=0 WHERE id=?').bind(id).run();return json({ok:true});
    }
