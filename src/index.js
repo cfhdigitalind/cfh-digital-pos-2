@@ -1,0 +1,103 @@
+const schema = [
+`CREATE TABLE IF NOT EXISTS branches (id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,address TEXT DEFAULT '',active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+`CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,username TEXT NOT NULL UNIQUE,password_hash TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN ('owner','admin','manager','cashier')),branch_id INTEGER REFERENCES branches(id),active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+`CREATE TABLE IF NOT EXISTS categories (id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,branch_id INTEGER REFERENCES branches(id),created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+`CREATE TABLE IF NOT EXISTS products (id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,sku TEXT DEFAULT '',barcode TEXT DEFAULT '',category_id INTEGER REFERENCES categories(id),price INTEGER NOT NULL DEFAULT 0,cost INTEGER NOT NULL DEFAULT 0,stock INTEGER NOT NULL DEFAULT 0,branch_id INTEGER REFERENCES branches(id),active INTEGER NOT NULL DEFAULT 1,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+`CREATE TABLE IF NOT EXISTS transactions (id INTEGER PRIMARY KEY AUTOINCREMENT,invoice TEXT NOT NULL UNIQUE,branch_id INTEGER REFERENCES branches(id),cashier_id INTEGER REFERENCES users(id),subtotal INTEGER NOT NULL,discount INTEGER NOT NULL DEFAULT 0,total INTEGER NOT NULL,paid INTEGER NOT NULL,change_amount INTEGER NOT NULL DEFAULT 0,payment_method TEXT NOT NULL DEFAULT 'Tunai',status TEXT NOT NULL DEFAULT 'completed',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+`CREATE TABLE IF NOT EXISTS transaction_items (id INTEGER PRIMARY KEY AUTOINCREMENT,transaction_id INTEGER NOT NULL REFERENCES transactions(id),product_id INTEGER REFERENCES products(id),product_name TEXT NOT NULL,price INTEGER NOT NULL,quantity INTEGER NOT NULL,cost INTEGER NOT NULL DEFAULT 0,line_total INTEGER NOT NULL)`,
+`CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id),expires_at INTEGER NOT NULL)`,
+`CREATE TABLE IF NOT EXISTS activity_logs (id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER REFERENCES users(id),branch_id INTEGER REFERENCES branches(id),action TEXT NOT NULL,detail TEXT DEFAULT '',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`
+];
+
+const json = (data, status=200) => new Response(JSON.stringify(data), {status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store','access-control-allow-origin':'*'}});
+const enc = new TextEncoder();
+const hex = b => [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');
+async function digest(s){ return hex(await crypto.subtle.digest('SHA-256',enc.encode(s))); }
+async function passwordHash(password,salt){const key=await crypto.subtle.importKey('raw',enc.encode(password),'PBKDF2',false,['deriveBits']);const bits=await crypto.subtle.deriveBits({name:'PBKDF2',salt:enc.encode(salt),iterations:120000,hash:'SHA-256'},key,256);return hex(bits);}
+async function hashPassword(p){const salt=crypto.randomUUID();return salt+':'+await passwordHash(p,salt);}
+async function verifyPassword(p,stored){const [salt,h]=stored.split(':');return !!salt && await passwordHash(p,salt)===h;}
+const token = () => crypto.randomUUID()+crypto.randomUUID().replaceAll('-','');
+const roleLabel = r => ({owner:'Owner',admin:'Admin',manager:'Kepala Cabang',cashier:'Kasir'}[r]||r);
+async function body(req){try{return await req.json()}catch{return {}}}
+async function init(db){for(const q of schema)await db.prepare(q).run();}
+function scope(user){return user.role==='owner'?null:user.branch_id;}
+async function auth(req,env){const raw=req.headers.get('authorization')?.replace(/^Bearer\s+/i,'');if(!raw)return null;const row=await env.DB.prepare('SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND u.active=1').bind(await digest(raw),Date.now()).first();return row||null;}
+function canManageUsers(u){return u.role==='owner'||u.role==='admin';}
+function allowedBranch(u,b){return u.role==='owner'||Number(u.branch_id)===Number(b);}
+async function log(db,u,action,detail=''){await db.prepare('INSERT INTO activity_logs(user_id,branch_id,action,detail) VALUES(?,?,?,?)').bind(u?.id||null,u?.branch_id||null,action,detail).run();}
+export default {
+ async fetch(req,env){
+  const url=new URL(req.url), path=url.pathname;
+  if(req.method==='OPTIONS')return new Response(null,{headers:{'access-control-allow-origin':'*','access-control-allow-methods':'GET,POST,PUT,DELETE,OPTIONS','access-control-allow-headers':'Content-Type,Authorization'}});
+  if(!path.startsWith('/api/'))return env.ASSETS.fetch(req);
+  try{
+   await init(env.DB);
+   if(path==='/api/health')return json({ok:true,app:'CFH DIGITAL POS 2'});
+   if(path==='/api/setup-status'){const n=await env.DB.prepare('SELECT COUNT(*) n FROM users').first();return json({setup:Number(n.n)===0});}
+   if(path==='/api/setup'&&req.method==='POST'){
+    const n=await env.DB.prepare('SELECT COUNT(*) n FROM users').first();if(Number(n.n)>0)return json({error:'Akun Owner sudah dibuat.'},409);
+    const b=await body(req);if(!b.name||!b.username||!b.password||String(b.password).length<8)return json({error:'Lengkapi nama, username, dan kata sandi minimal 8 karakter.'},400);
+    const branch=await env.DB.prepare('INSERT INTO branches(name,address) VALUES(?,?)').bind(b.branchName||'Cabang Utama',b.address||'').run();
+    await env.DB.prepare('INSERT INTO users(name,username,password_hash,role,branch_id) VALUES(?,?,? ,?,?)').bind(b.name,b.username,await hashPassword(b.password),'owner',branch.meta.last_row_id).run();
+    return json({ok:true,message:'Akun Owner berhasil dibuat. Silakan login.'});
+   }
+   if(path==='/api/login'&&req.method==='POST'){
+    const b=await body(req),u=await env.DB.prepare('SELECT * FROM users WHERE username=? AND active=1').bind(b.username||'').first();
+    if(!u||!await verifyPassword(b.password||'',u.password_hash))return json({error:'Username atau kata sandi salah.'},401);
+    const t=token();await env.DB.prepare('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)').bind(await digest(t),u.id,Date.now()+7*86400000).run();
+    await log(env.DB,u,'LOGIN','Masuk ke aplikasi');
+    return json({token:t,user:{id:u.id,name:u.name,username:u.username,role:u.role,role_label:roleLabel(u.role),branch_id:u.branch_id}});
+   }
+   const u=await auth(req,env);if(!u)return json({error:'Sesi berakhir. Silakan login kembali.'},401);
+   if(path==='/api/logout'&&req.method==='POST'){const raw=req.headers.get('authorization')?.replace(/^Bearer\s+/i,'');if(raw)await env.DB.prepare('DELETE FROM sessions WHERE token_hash=?').bind(await digest(raw)).run();return json({ok:true});}
+   if(path==='/api/me')return json({user:{id:u.id,name:u.name,username:u.username,role:u.role,role_label:roleLabel(u.role),branch_id:u.branch_id}});
+   if(path==='/api/branches'&&req.method==='GET'){const rows=await env.DB.prepare(u.role==='owner'?'SELECT * FROM branches WHERE active=1 ORDER BY id':'SELECT * FROM branches WHERE id=? AND active=1').bind(...(u.role==='owner'?[]:[u.branch_id])).all();return json({branches:rows.results});}
+   if(path==='/api/branches'&&req.method==='POST'){
+    if(u.role!=='owner')return json({error:'Hanya Owner yang dapat menambah cabang.'},403);const b=await body(req);if(!b.name)return json({error:'Nama cabang wajib diisi.'},400);
+    const r=await env.DB.prepare('INSERT INTO branches(name,address) VALUES(?,?)').bind(b.name,b.address||'').run();await log(env.DB,u,'CREATE_BRANCH',b.name);return json({ok:true,id:r.meta.last_row_id});
+   }
+   if(path==='/api/users'&&req.method==='GET'){
+    if(!canManageUsers(u))return json({error:'Tidak memiliki izin.'},403);
+    const rows=await env.DB.prepare(u.role==='owner'?'SELECT id,name,username,role,branch_id,active FROM users ORDER BY id DESC':'SELECT id,name,username,role,branch_id,active FROM users WHERE branch_id=? AND role!=\'owner\' ORDER BY id DESC').bind(...(u.role==='owner'?[]:[u.branch_id])).all();return json({users:rows.results});
+   }
+   if(path==='/api/users'&&req.method==='POST'){
+    if(!canManageUsers(u))return json({error:'Tidak memiliki izin.'},403);const b=await body(req);if(!b.name||!b.username||!b.password||String(b.password).length<8)return json({error:'Data akun belum lengkap atau kata sandi kurang dari 8 karakter.'},400);
+    const role=['admin','manager','cashier'].includes(b.role)?b.role:'cashier';const branch=u.role==='owner'?Number(b.branch_id||u.branch_id):u.branch_id;
+    if(!allowedBranch(u,branch))return json({error:'Cabang tidak diizinkan.'},403);
+    await env.DB.prepare('INSERT INTO users(name,username,password_hash,role,branch_id) VALUES(?,?,?,?,?)').bind(b.name,b.username,await hashPassword(b.password),role,branch).run();await log(env.DB,u,'CREATE_USER',b.username+' / '+role);return json({ok:true});
+   }
+   if(path==='/api/products'&&req.method==='GET'){
+    const branch=url.searchParams.get('branch')||u.branch_id;if(!allowedBranch(u,branch))return json({error:'Akses cabang ditolak.'},403);
+    const rows=await env.DB.prepare('SELECT p.*,c.name category FROM products p LEFT JOIN categories c ON c.id=p.category_id WHERE p.branch_id=? AND p.active=1 ORDER BY p.name').bind(branch).all();return json({products:rows.results});
+   }
+   if(path==='/api/products'&&req.method==='POST'){
+    if(!['owner','admin','manager'].includes(u.role))return json({error:'Kasir tidak dapat mengubah produk.'},403);const b=await body(req),branch=u.role==='owner'?Number(b.branch_id||u.branch_id):u.branch_id;if(!allowedBranch(u,branch))return json({error:'Akses cabang ditolak.'},403);if(!b.name||Number(b.price)<0)return json({error:'Nama dan harga produk wajib benar.'},400);
+    await env.DB.prepare('INSERT INTO products(name,sku,barcode,price,cost,stock,branch_id) VALUES(?,?,?,?,?,?,?)').bind(b.name,b.sku||'',b.barcode||'',Number(b.price)||0,Number(b.cost)||0,Number(b.stock)||0,branch).run();await log(env.DB,u,'CREATE_PRODUCT',b.name);return json({ok:true});
+   }
+   if(path.startsWith('/api/products/')&&req.method==='DELETE'){
+    if(!['owner','admin','manager'].includes(u.role))return json({error:'Tidak memiliki izin.'},403);const id=Number(path.split('/').pop()),p=await env.DB.prepare('SELECT * FROM products WHERE id=?').bind(id).first();if(!p||!allowedBranch(u,p.branch_id))return json({error:'Produk tidak ditemukan.'},404);await env.DB.prepare('UPDATE products SET active=0 WHERE id=?').bind(id).run();return json({ok:true});
+   }
+   if(path==='/api/checkout'&&req.method==='POST'){
+    const b=await body(req),branch=u.role==='owner'?Number(b.branch_id||u.branch_id):u.branch_id;if(!allowedBranch(u,branch))return json({error:'Akses cabang ditolak.'},403);if(!Array.isArray(b.items)||!b.items.length)return json({error:'Keranjang masih kosong.'},400);
+    let subtotal=0,lines=[];for(const it of b.items){const p=await env.DB.prepare('SELECT * FROM products WHERE id=? AND branch_id=? AND active=1').bind(Number(it.id),branch).first();const qty=Math.max(1,Math.floor(Number(it.quantity)||1));if(!p||p.stock<qty)return json({error:'Stok tidak cukup untuk '+(p?.name||'produk')},400);subtotal+=p.price*qty;lines.push({p,qty,total:p.price*qty});}
+    const discount=Math.max(0,Math.min(subtotal,Number(b.discount)||0)),total=subtotal-discount,paid=Number(b.paid)||0;if(paid<total)return json({error:'Uang pembayaran kurang.'},400);
+    const invoice='CFH-'+Date.now().toString(36).toUpperCase();const r=await env.DB.prepare('INSERT INTO transactions(invoice,branch_id,cashier_id,subtotal,discount,total,paid,change_amount,payment_method) VALUES(?,?,?,?,?,?,?,?,?)').bind(invoice,branch,u.id,subtotal,discount,total,paid,paid-total,b.payment_method||'Tunai').run();
+    for(const x of lines){await env.DB.prepare('INSERT INTO transaction_items(transaction_id,product_id,product_name,price,quantity,cost,line_total) VALUES(?,?,?,?,?,?,?)').bind(r.meta.last_row_id,x.p.id,x.p.name,x.p.price,x.qty,x.p.cost,x.total).run();await env.DB.prepare('UPDATE products SET stock=stock-?,updated_at=CURRENT_TIMESTAMP WHERE id=?').bind(x.qty,x.p.id).run();}
+    await log(env.DB,u,'CHECKOUT',invoice);return json({ok:true,invoice,total,change:paid-total});
+   }
+   if(path==='/api/transactions'&&req.method==='GET'){
+    const branch=url.searchParams.get('branch')||u.branch_id;if(!allowedBranch(u,branch))return json({error:'Akses cabang ditolak.'},403);
+    const rows=await env.DB.prepare('SELECT t.*,u.name cashier FROM transactions t LEFT JOIN users u ON u.id=t.cashier_id WHERE t.branch_id=? ORDER BY t.id DESC LIMIT 100').bind(branch).all();return json({transactions:rows.results});
+   }
+   if(path==='/api/dashboard'){
+    const branch=url.searchParams.get('branch')||u.branch_id;if(!allowedBranch(u,branch))return json({error:'Akses cabang ditolak.'},403);
+    const today=await env.DB.prepare("SELECT COUNT(*) count,COALESCE(SUM(total),0) revenue,COALESCE(SUM(total-(SELECT COALESCE(SUM(ti.cost*ti.quantity),0) FROM transaction_items ti WHERE ti.transaction_id=transactions.id)),0) profit FROM transactions WHERE branch_id=? AND status='completed' AND date(created_at)=date('now','localtime')").bind(branch).first();
+    const stock=await env.DB.prepare('SELECT COUNT(*) count,COALESCE(SUM(stock),0) units FROM products WHERE branch_id=? AND active=1').bind(branch).first();
+    const recent=await env.DB.prepare('SELECT invoice,total,payment_method,created_at FROM transactions WHERE branch_id=? ORDER BY id DESC LIMIT 6').bind(branch).all();
+    return json({today,stock,recent:recent.results});
+   }
+   if(path==='/api/logs'&&req.method==='GET'){if(!['owner','admin'].includes(u.role))return json({error:'Tidak memiliki izin.'},403);const rows=await env.DB.prepare(u.role==='owner'?'SELECT l.*,u.name user_name FROM activity_logs l LEFT JOIN users u ON u.id=l.user_id ORDER BY l.id DESC LIMIT 100':'SELECT l.*,u.name user_name FROM activity_logs l LEFT JOIN users u ON u.id=l.user_id WHERE l.branch_id=? ORDER BY l.id DESC LIMIT 100').bind(...(u.role==='owner'?[]:[u.branch_id])).all();return json({logs:rows.results});}
+   return json({error:'Endpoint tidak ditemukan.'},404);
+  }catch(e){return json({error:'Kesalahan server: '+e.message},500);}
+ }
+};
