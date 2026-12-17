@@ -8,7 +8,13 @@ const schema = [
 `CREATE TABLE IF NOT EXISTS transactions (id INTEGER PRIMARY KEY AUTOINCREMENT,invoice TEXT NOT NULL UNIQUE,branch_id INTEGER REFERENCES branches(id),cashier_id INTEGER REFERENCES users(id),subtotal INTEGER NOT NULL,discount INTEGER NOT NULL DEFAULT 0,total INTEGER NOT NULL,paid INTEGER NOT NULL,change_amount INTEGER NOT NULL DEFAULT 0,payment_method TEXT NOT NULL DEFAULT 'Tunai',status TEXT NOT NULL DEFAULT 'completed',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
 `CREATE TABLE IF NOT EXISTS transaction_items (id INTEGER PRIMARY KEY AUTOINCREMENT,transaction_id INTEGER NOT NULL REFERENCES transactions(id),product_id INTEGER REFERENCES products(id),product_name TEXT NOT NULL,price INTEGER NOT NULL,quantity INTEGER NOT NULL,cost INTEGER NOT NULL DEFAULT 0,line_total INTEGER NOT NULL)`,
 `CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id),expires_at INTEGER NOT NULL)`,
-`CREATE TABLE IF NOT EXISTS activity_logs (id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER REFERENCES users(id),branch_id INTEGER REFERENCES branches(id),action TEXT NOT NULL,detail TEXT DEFAULT '',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`
+`CREATE TABLE IF NOT EXISTS activity_logs (id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER REFERENCES users(id),branch_id INTEGER REFERENCES branches(id),action TEXT NOT NULL,detail TEXT DEFAULT '',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+CREATE TABLE IF NOT EXISTS customers (id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,phone TEXT NOT NULL UNIQUE,email TEXT DEFAULT '',password_hash TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP),
+CREATE TABLE IF NOT EXISTS customer_sessions (token_hash TEXT PRIMARY KEY,customer_id INTEGER NOT NULL REFERENCES customers(id),expires_at INTEGER NOT NULL),
+CREATE TABLE IF NOT EXISTS customer_orders (id INTEGER PRIMARY KEY AUTOINCREMENT,customer_id INTEGER NOT NULL REFERENCES customers(id),branch_id INTEGER NOT NULL REFERENCES branches(id),status TEXT NOT NULL DEFAULT 'menunggu',subtotal INTEGER NOT NULL,total INTEGER NOT NULL,notes TEXT DEFAULT '',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP),
+CREATE TABLE IF NOT EXISTS customer_order_items (id INTEGER PRIMARY KEY AUTOINCREMENT,order_id INTEGER NOT NULL REFERENCES customer_orders(id),product_id INTEGER REFERENCES products(id),product_name TEXT NOT NULL,price INTEGER NOT NULL,quantity INTEGER NOT NULL,line_total INTEGER NOT NULL),
+CREATE TABLE IF NOT EXISTS loyalty_settings (id INTEGER PRIMARY KEY CHECK(id=1),enabled INTEGER NOT NULL DEFAULT 0,spend_amount INTEGER NOT NULL DEFAULT 10000,points_per_spend INTEGER NOT NULL DEFAULT 1,redeem_points INTEGER NOT NULL DEFAULT 100,redeem_value INTEGER NOT NULL DEFAULT 5000),
+INSERT OR IGNORE INTO loyalty_settings(id) VALUES(1)
 ];
 
 const json = (data, status=200) => new Response(JSON.stringify(data), {status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store','access-control-allow-origin':'*'}});
@@ -49,6 +55,45 @@ export default {
     const t=token();await env.DB.prepare('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)').bind(await digest(t),u.id,Date.now()+7*86400000).run();
     await log(env.DB,u,'LOGIN','Masuk ke aplikasi');
     return json({token:t,user:{id:u.id,name:u.name,username:u.username,role:u.role,role_label:roleLabel(u.role),branch_id:u.branch_id}});
+   }
+   if(path.startsWith('/api/customer/')) {
+    const customerToken=req.headers.get('authorization')?.replace(/^Bearer\\s+/i,'');
+    const customerAuth=async()=>{if(!customerToken)return null;return await env.DB.prepare('SELECT c.* FROM customer_sessions s JOIN customers c ON c.id=s.customer_id WHERE s.token_hash=? AND s.expires_at>? AND c.active=1').bind(await digest(customerToken),Date.now()).first();};
+    if(path==='/api/customer/register'&&req.method==='POST'){
+     const b=await body(req);if(!b.name||!b.phone||!b.password||String(b.password).length<2)return json({error:'Nama, nomor HP, dan kata sandi minimal 2 karakter wajib diisi.'},400);
+     const result=await env.DB.prepare('INSERT INTO customers(name,phone,email,password_hash) VALUES(?,?,?,?)').bind(b.name.trim(),b.phone.trim(),b.email||'',await hashPassword(b.password)).run();
+     const t=token();await env.DB.prepare('INSERT INTO customer_sessions(token_hash,customer_id,expires_at) VALUES(?,?,?)').bind(await digest(t),result.meta.last_row_id,Date.now()+30*86400000).run();
+     return json({ok:true,token:t,customer:{id:result.meta.last_row_id,name:b.name,phone:b.phone}});
+    }
+    if(path==='/api/customer/login'&&req.method==='POST'){
+     const b=await body(req),c=await env.DB.prepare('SELECT * FROM customers WHERE phone=? AND active=1').bind(b.phone||'').first();
+     if(!c||!await verifyPassword(b.password||'',c.password_hash))return json({error:'Nomor HP atau kata sandi salah.'},401);
+     const t=token();await env.DB.prepare('INSERT INTO customer_sessions(token_hash,customer_id,expires_at) VALUES(?,?,?)').bind(await digest(t),c.id,Date.now()+30*86400000).run();
+     return json({ok:true,token:t,customer:{id:c.id,name:c.name,phone:c.phone}});
+    }
+    if(path==='/api/customer/products'&&req.method==='GET'){
+     const branch=Number(url.searchParams.get('branch'));if(!branch)return json({error:'Pilih cabang terlebih dahulu.'},400);
+     const rows=await env.DB.prepare('SELECT id,name,sku,barcode,price,stock,category_id FROM products WHERE branch_id=? AND active=1 ORDER BY name').bind(branch).all();
+     const b=await env.DB.prepare('SELECT id,name,address FROM branches WHERE id=? AND active=1').bind(branch).first();
+     return json({branch:b,products:rows.results,server_time:Date.now()});
+    }
+    const c=await customerAuth();if(!c)return json({error:'Silakan login sebagai pelanggan.'},401);
+    if(path==='/api/customer/me')return json({customer:{id:c.id,name:c.name,phone:c.phone}});
+    if(path==='/api/customer/logout'&&req.method==='POST'){await env.DB.prepare('DELETE FROM customer_sessions WHERE token_hash=?').bind(await digest(customerToken)).run();return json({ok:true});}
+    if(path==='/api/customer/orders'&&req.method==='GET'){
+     const rows=await env.DB.prepare('SELECT o.*,b.name branch_name FROM customer_orders o JOIN branches b ON b.id=o.branch_id WHERE o.customer_id=? ORDER BY o.id DESC LIMIT 50').bind(c.id).all();
+     const points=await env.DB.prepare('SELECT COALESCE(SUM(points),0) total FROM customer_points_ledger WHERE customer_id=?').bind(c.id).first().catch(()=>({total:0}));
+     return json({orders:rows.results,points:Number(points.total||0)});
+    }
+    if(path==='/api/customer/orders'&&req.method==='POST'){
+     const b=await body(req),branch=Number(b.branch_id);if(!branch||!Array.isArray(b.items)||!b.items.length)return json({error:'Pilih cabang dan produk.'},400);
+     const exists=await env.DB.prepare('SELECT id FROM branches WHERE id=? AND active=1').bind(branch).first();if(!exists)return json({error:'Cabang tidak tersedia.'},400);
+     let subtotal=0,lines=[];for(const item of b.items){const p=await env.DB.prepare('SELECT id,name,price,stock FROM products WHERE id=? AND branch_id=? AND active=1').bind(Number(item.id),branch).first();const qty=Math.max(1,Math.floor(Number(item.quantity)||1));if(!p||p.stock<qty)return json({error:'Stok tidak cukup untuk '+(p?.name||'produk')},400);subtotal+=p.price*qty;lines.push({p,qty});}
+     const order=await env.DB.prepare('INSERT INTO customer_orders(customer_id,branch_id,subtotal,total,notes) VALUES(?,?,?,?,?)').bind(c.id,branch,subtotal,subtotal,String(b.notes||'')).run();
+     for(const line of lines)await env.DB.prepare('INSERT INTO customer_order_items(order_id,product_id,product_name,price,quantity,line_total) VALUES(?,?,?,?,?,?)').bind(order.meta.last_row_id,line.p.id,line.p.name,line.p.price,line.qty,line.p.price*line.qty).run();
+     return json({ok:true,order_id:order.meta.last_row_id,status:'menunggu konfirmasi',message:'Pesanan terkirim ke cabang. Poin akan dihitung setelah transaksi dibayar.'});
+    }
+    return json({error:'Endpoint pelanggan tidak ditemukan.'},404);
    }
    const u=await auth(req,env);if(!u)return json({error:'Sesi berakhir. Silakan login kembali.'},401);
    if(path==='/api/logout'&&req.method==='POST'){const raw=req.headers.get('authorization')?.replace(/^Bearer\s+/i,'');if(raw){const h=await digest(raw);await env.DB.prepare('DELETE FROM sessions WHERE token_hash=?').bind(h).run();await env.DB.prepare('DELETE FROM applicator_sessions WHERE token_hash=?').bind(h).run();}return json({ok:true});}
