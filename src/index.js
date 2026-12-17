@@ -36,7 +36,7 @@ export default {
    if(path==='/api/setup-status'){const n=await env.DB.prepare('SELECT COUNT(*) n FROM users').first();return json({setup:Number(n.n)===0});}
    if(path==='/api/setup'&&req.method==='POST'){
     const n=await env.DB.prepare('SELECT COUNT(*) n FROM users').first();if(Number(n.n)>0)return json({error:'Akun Owner sudah dibuat.'},409);
-    const b=await body(req);if(!b.name||!b.username||!b.password||String(b.password).length<8)return json({error:'Lengkapi nama, username, dan kata sandi minimal 8 karakter.'},400);
+    const b=await body(req);if(!b.name||!b.username||!b.password||String(b.password).length<2)return json({error:'Lengkapi nama, username, dan kata sandi minimal 2 karakter.'},400);
     const branch=await env.DB.prepare('INSERT INTO branches(name,address) VALUES(?,?)').bind(b.branchName||'Cabang Utama',b.address||'').run();
     await env.DB.prepare('INSERT INTO users(name,username,password_hash,role,branch_id) VALUES(?,?,? ,?,?)').bind(b.name,b.username,await hashPassword(b.password),'owner',branch.meta.last_row_id).run();
     return json({ok:true,message:'Akun Owner berhasil dibuat. Silakan login.'});
@@ -61,7 +61,7 @@ export default {
     const rows=await env.DB.prepare(u.role==='owner'?'SELECT id,name,username,role,branch_id,active FROM users ORDER BY id DESC':'SELECT id,name,username,role,branch_id,active FROM users WHERE branch_id=? AND role!=\'owner\' ORDER BY id DESC').bind(...(u.role==='owner'?[]:[u.branch_id])).all();return json({users:rows.results});
    }
    if(path==='/api/users'&&req.method==='POST'){
-    if(!canManageUsers(u))return json({error:'Tidak memiliki izin.'},403);const b=await body(req);if(!b.name||!b.username||!b.password||String(b.password).length<8)return json({error:'Data akun belum lengkap atau kata sandi kurang dari 8 karakter.'},400);
+    if(!canManageUsers(u))return json({error:'Tidak memiliki izin.'},403);const b=await body(req);if(!b.name||!b.username||!b.password||String(b.password).length<2)return json({error:'Data akun belum lengkap atau kata sandi kurang dari 2 karakter.'},400);
     const role=['admin','manager','cashier'].includes(b.role)?b.role:'cashier';const branch=u.role==='owner'?Number(b.branch_id||u.branch_id):u.branch_id;
     if(!allowedBranch(u,branch))return json({error:'Cabang tidak diizinkan.'},403);
     await env.DB.prepare('INSERT INTO users(name,username,password_hash,role,branch_id) VALUES(?,?,?,?,?)').bind(b.name,b.username,await hashPassword(b.password),role,branch).run();await log(env.DB,u,'CREATE_USER',b.username+' / '+role);return json({ok:true});
