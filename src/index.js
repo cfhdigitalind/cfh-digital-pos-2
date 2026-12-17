@@ -108,9 +108,20 @@ export default {
     const b=await body(req),branch=u.role==='owner'?Number(b.branch_id||u.branch_id):u.branch_id;if(!allowedBranch(u,branch))return json({error:'Akses cabang ditolak.'},403);if(!Array.isArray(b.items)||!b.items.length)return json({error:'Keranjang masih kosong.'},400);
     let subtotal=0,lines=[];for(const it of b.items){const p=await env.DB.prepare('SELECT * FROM products WHERE id=? AND branch_id=? AND active=1').bind(Number(it.id),branch).first();const qty=Math.max(1,Math.floor(Number(it.quantity)||1));if(!p||p.stock<qty)return json({error:'Stok tidak cukup untuk '+(p?.name||'produk')},400);subtotal+=p.price*qty;lines.push({p,qty,total:p.price*qty});}
     const discount=Math.max(0,Math.min(subtotal,Number(b.discount)||0)),total=subtotal-discount,paid=Number(b.paid)||0;if(paid<total)return json({error:'Uang pembayaran kurang.'},400);
-    const invoice='CFH-'+Date.now().toString(36).toUpperCase();const r=await env.DB.prepare('INSERT INTO transactions(invoice,branch_id,cashier_id,subtotal,discount,total,paid,change_amount,payment_method) VALUES(?,?,?,?,?,?,?,?,?)').bind(invoice,branch,u.id,subtotal,discount,total,paid,paid-total,b.payment_method||'Tunai').run();
+    const seq=await env.DB.prepare("SELECT COALESCE(MAX(CAST(SUBSTR(invoice,5) AS INTEGER)),0)+1 n FROM transactions WHERE invoice GLOB 'CFH-[0-9][0-9]*'").first();const invoice='CFH-'+String(seq.n).padStart(6,'0');const r=await env.DB.prepare('INSERT INTO transactions(invoice,branch_id,cashier_id,subtotal,discount,total,paid,change_amount,payment_method) VALUES(?,?,?,?,?,?,?,?,?)').bind(invoice,branch,u.id,subtotal,discount,total,paid,paid-total,b.payment_method||'Tunai').run();
     for(const x of lines){await env.DB.prepare('INSERT INTO transaction_items(transaction_id,product_id,product_name,price,quantity,cost,line_total) VALUES(?,?,?,?,?,?,?)').bind(r.meta.last_row_id,x.p.id,x.p.name,x.p.price,x.qty,x.p.cost,x.total).run();await env.DB.prepare('UPDATE products SET stock=stock-?,updated_at=CURRENT_TIMESTAMP WHERE id=?').bind(x.qty,x.p.id).run();}
     await log(env.DB,u,'CHECKOUT',invoice);return json({ok:true,invoice,total,change:paid-total});
+   }
+   if(path.startsWith('/api/transactions/')&&req.method==='DELETE'){
+    if(u.role!=='applicator')return json({error:'Hanya Aplikator yang dapat menghapus pesanan.'},403);
+    const id=Number(path.split('/').pop());if(!Number.isSafeInteger(id)||id<=0)return json({error:'ID pesanan tidak valid.'},400);
+    const tx=await env.DB.prepare('SELECT * FROM transactions WHERE id=?').bind(id).first();if(!tx)return json({error:'Pesanan tidak ditemukan.'},404);
+    const items=await env.DB.prepare('SELECT product_id,quantity FROM transaction_items WHERE transaction_id=?').bind(id).all();
+    for(const item of items.results){if(item.product_id!==null)await env.DB.prepare('UPDATE products SET stock=stock+?,updated_at=CURRENT_TIMESTAMP WHERE id=?').bind(item.quantity,item.product_id).run();}
+    await env.DB.prepare('DELETE FROM transaction_items WHERE transaction_id=?').bind(id).run();
+    await env.DB.prepare('DELETE FROM transactions WHERE id=?').bind(id).run();
+    await log(env.DB,u,'DELETE_TRANSACTION',tx.invoice);
+    return json({ok:true,invoice:tx.invoice,message:'Pesanan dihapus dan stok dikembalikan.'});
    }
    if(path==='/api/transactions'&&req.method==='GET'){
     const branch=url.searchParams.get('branch')||u.branch_id;if(!allowedBranch(u,branch))return json({error:'Akses cabang ditolak.'},403);
