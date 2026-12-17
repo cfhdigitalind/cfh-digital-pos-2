@@ -60,6 +60,10 @@ export default {
    if(path.startsWith('/api/customer/')) {
     const customerToken=req.headers.get('authorization')?.replace(/^Bearer\s+/i,'');
     const customerAuth=async()=>{if(!customerToken)return null;return await env.DB.prepare('SELECT c.* FROM customer_sessions s JOIN customers c ON c.id=s.customer_id WHERE s.token_hash=? AND s.expires_at>? AND c.active=1').bind(await digest(customerToken),Date.now()).first();};
+    if(path==='/api/customer/branches'&&req.method==='GET'){
+     const rows=await env.DB.prepare('SELECT id,name,address FROM branches WHERE active=1 ORDER BY name').all();
+     return json({branches:rows.results});
+    }
     if(path==='/api/customer/register'&&req.method==='POST'){
      const b=await body(req);if(!b.name||!b.phone||!b.password||String(b.password).length<2)return json({error:'Nama, nomor HP, dan kata sandi minimal 2 karakter wajib diisi.'},400);
      let result;
