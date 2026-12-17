@@ -98,7 +98,7 @@ export default {
     const rows=await env.DB.prepare('SELECT p.*,c.name category FROM products p LEFT JOIN categories c ON c.id=p.category_id WHERE p.branch_id=? AND p.active=1 ORDER BY p.name').bind(branch).all();return json({products:rows.results});
    }
    if(path==='/api/products'&&req.method==='POST'){
-    if(!['applicator','owner','admin','manager'].includes(u.role))return json({error:'Kasir tidak dapat mengubah produk.'},403);const b=await body(req),branch=u.role==='owner'?Number(b.branch_id||u.branch_id):u.branch_id;if(!allowedBranch(u,branch))return json({error:'Akses cabang ditolak.'},403);if(!b.name||Number(b.price)<0)return json({error:'Nama dan harga produk wajib benar.'},400);
+    if(!['applicator','owner','admin','manager'].includes(u.role))return json({error:'Kasir tidak dapat mengubah produk.'},403);const b=await body(req),branch=['owner','applicator'].includes(u.role)?Number(b.branch_id||u.branch_id):u.branch_id;if(!allowedBranch(u,branch))return json({error:'Akses cabang ditolak.'},403);if(!b.name||Number(b.price)<0)return json({error:'Nama dan harga produk wajib benar.'},400);
     await env.DB.prepare('INSERT INTO products(name,sku,barcode,price,cost,stock,branch_id) VALUES(?,?,?,?,?,?,?)').bind(b.name,b.sku||'',b.barcode||'',Number(b.price)||0,Number(b.cost)||0,Number(b.stock)||0,branch).run();await log(env.DB,u,'CREATE_PRODUCT',b.name);return json({ok:true});
    }
    if(path.startsWith('/api/products/')&&req.method==='DELETE'){
