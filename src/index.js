@@ -54,6 +54,19 @@ export default {
    if(path==='/api/logout'&&req.method==='POST'){const raw=req.headers.get('authorization')?.replace(/^Bearer\s+/i,'');if(raw){const h=await digest(raw);await env.DB.prepare('DELETE FROM sessions WHERE token_hash=?').bind(h).run();await env.DB.prepare('DELETE FROM applicator_sessions WHERE token_hash=?').bind(h).run();}return json({ok:true});}
    if(path==='/api/me')return json({user:{id:u.id,name:u.name,username:u.username,role:u.role,role_label:roleLabel(u.role),branch_id:u.branch_id}});
    if(path==='/api/branches'&&req.method==='GET'){const rows=await env.DB.prepare(['owner','applicator'].includes(u.role)?'SELECT * FROM branches WHERE active=1 ORDER BY id':'SELECT * FROM branches WHERE id=? AND active=1').bind(...(['owner','applicator'].includes(u.role)?[]:[u.branch_id])).all();return json({branches:rows.results});}
+   const branchDelete=path.match(/^\/api\/branches\/(\d+)$/);
+   if(branchDelete&&req.method==='DELETE'){
+    if(!['owner','applicator'].includes(u.role))return json({error:'Hanya Owner atau Aplikator yang dapat menghapus cabang.'},403);
+    const id=Number(branchDelete[1]);
+    if(!Number.isSafeInteger(id)||id<=0)return json({error:'ID cabang tidak valid.'},400);
+    const branch=await env.DB.prepare('SELECT id,name FROM branches WHERE id=? AND active=1').bind(id).first();
+    if(!branch)return json({error:'Cabang tidak ditemukan atau sudah dihapus.'},404);
+    const count=await env.DB.prepare('SELECT COUNT(*) total FROM branches WHERE active=1').first();
+    if(Number(count.total)<=1)return json({error:'Cabang terakhir tidak boleh dihapus.'},400);
+    await env.DB.prepare('UPDATE branches SET active=0 WHERE id=?').bind(id).run();
+    await log(env.DB,u,'DELETE_BRANCH',branch.name+' (dinonaktifkan)');
+    return json({ok:true,message:'Cabang berhasil dihapus dari daftar aktif.'});
+   }
    if(path==='/api/branches'&&req.method==='POST'){
     if(!['owner','applicator'].includes(u.role))return json({error:'Hanya Owner atau Aplikator yang dapat menambah cabang.'},403);const b=await body(req);if(!b.name)return json({error:'Nama cabang wajib diisi.'},400);
     const r=await env.DB.prepare('INSERT INTO branches(name,address) VALUES(?,?)').bind(b.name,b.address||'').run();await log(env.DB,u,'CREATE_BRANCH',b.name);return json({ok:true,id:r.meta.last_row_id});
