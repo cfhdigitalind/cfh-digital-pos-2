@@ -15,7 +15,7 @@ const json = (data, status=200) => new Response(JSON.stringify(data), {status,he
 const enc = new TextEncoder();
 const hex = b => [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');
 async function digest(s){ return hex(await crypto.subtle.digest('SHA-256',enc.encode(s))); }
-async function passwordHash(password,salt){const key=await crypto.subtle.importKey('raw',enc.encode(password),'PBKDF2',false,['deriveBits']);const bits=await crypto.subtle.deriveBits({name:'PBKDF2',salt:enc.encode(salt),iterations:120000,hash:'SHA-256'},key,256);return hex(bits);}
+async function passwordHash(password,salt){const key=await crypto.subtle.importKey('raw',enc.encode(password),'PBKDF2',false,['deriveBits']);const bits=await crypto.subtle.deriveBits({name:'PBKDF2',salt:enc.encode(salt),iterations:100000,hash:'SHA-256'},key,256);return hex(bits);}
 async function hashPassword(p){const salt=crypto.randomUUID();return salt+':'+await passwordHash(p,salt);}
 async function verifyPassword(p,stored){const [salt,h]=stored.split(':');return !!salt && await passwordHash(p,salt)===h;}
 const token = () => crypto.randomUUID()+crypto.randomUUID().replaceAll('-','');
