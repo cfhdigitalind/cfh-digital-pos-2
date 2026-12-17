@@ -1,6 +1,8 @@
 const schema = [
 `CREATE TABLE IF NOT EXISTS branches (id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,address TEXT DEFAULT '',active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
 `CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,username TEXT NOT NULL UNIQUE,password_hash TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN ('owner','admin','manager','cashier')),branch_id INTEGER REFERENCES branches(id),active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+`CREATE TABLE IF NOT EXISTS applicators (id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,username TEXT NOT NULL UNIQUE,password_hash TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+`CREATE TABLE IF NOT EXISTS applicator_sessions (token_hash TEXT PRIMARY KEY,applicator_id INTEGER NOT NULL REFERENCES applicators(id),expires_at INTEGER NOT NULL)`,
 `CREATE TABLE IF NOT EXISTS categories (id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,branch_id INTEGER REFERENCES branches(id),created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
 `CREATE TABLE IF NOT EXISTS products (id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,sku TEXT DEFAULT '',barcode TEXT DEFAULT '',category_id INTEGER REFERENCES categories(id),price INTEGER NOT NULL DEFAULT 0,cost INTEGER NOT NULL DEFAULT 0,stock INTEGER NOT NULL DEFAULT 0,branch_id INTEGER REFERENCES branches(id),active INTEGER NOT NULL DEFAULT 1,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
 `CREATE TABLE IF NOT EXISTS transactions (id INTEGER PRIMARY KEY AUTOINCREMENT,invoice TEXT NOT NULL UNIQUE,branch_id INTEGER REFERENCES branches(id),cashier_id INTEGER REFERENCES users(id),subtotal INTEGER NOT NULL,discount INTEGER NOT NULL DEFAULT 0,total INTEGER NOT NULL,paid INTEGER NOT NULL,change_amount INTEGER NOT NULL DEFAULT 0,payment_method TEXT NOT NULL DEFAULT 'Tunai',status TEXT NOT NULL DEFAULT 'completed',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
@@ -17,14 +19,14 @@ async function passwordHash(password,salt){const key=await crypto.subtle.importK
 async function hashPassword(p){const salt=crypto.randomUUID();return salt+':'+await passwordHash(p,salt);}
 async function verifyPassword(p,stored){const [salt,h]=stored.split(':');return !!salt && await passwordHash(p,salt)===h;}
 const token = () => crypto.randomUUID()+crypto.randomUUID().replaceAll('-','');
-const roleLabel = r => ({owner:'Owner',admin:'Admin',manager:'Kepala Cabang',cashier:'Kasir'}[r]||r);
+const roleLabel = r => ({applicator:'Aplikator',owner:'Owner',admin:'Admin',manager:'Kepala Cabang',cashier:'Kasir'}[r]||r);
 async function body(req){try{return await req.json()}catch{return {}}}
 async function init(db){for(const q of schema)await db.prepare(q).run();}
-function scope(user){return user.role==='owner'?null:user.branch_id;}
-async function auth(req,env){const raw=req.headers.get('authorization')?.replace(/^Bearer\s+/i,'');if(!raw)return null;const row=await env.DB.prepare('SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND u.active=1').bind(await digest(raw),Date.now()).first();return row||null;}
-function canManageUsers(u){return u.role==='owner'||u.role==='admin';}
-function allowedBranch(u,b){return u.role==='owner'||Number(u.branch_id)===Number(b);}
-async function log(db,u,action,detail=''){await db.prepare('INSERT INTO activity_logs(user_id,branch_id,action,detail) VALUES(?,?,?,?)').bind(u?.id||null,u?.branch_id||null,action,detail).run();}
+function scope(user){return ['owner','applicator'].includes(user.role)?null:user.branch_id;}
+async function auth(req,env){const raw=req.headers.get('authorization')?.replace(/^Bearer\\s+/i,'');if(!raw)return null;const hash=await digest(raw);const row=await env.DB.prepare('SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND u.active=1').bind(hash,Date.now()).first();if(row)return row;return await env.DB.prepare("SELECT a.id,a.name,a.username,a.active,NULL branch_id,'applicator' role FROM applicator_sessions s JOIN applicators a ON a.id=s.applicator_id WHERE s.token_hash=? AND s.expires_at>? AND a.active=1").bind(hash,Date.now()).first();}
+function canManageUsers(u){return ['applicator','owner','admin'].includes(u.role);}
+function allowedBranch(u,b){return ['applicator','owner'].includes(u.role)||Number(u.branch_id)===Number(b);}
+async function log(db,u,action,detail=''){await db.prepare('INSERT INTO activity_logs(user_id,branch_id,action,detail) VALUES(?,?,?,?)').bind(u?.role==='applicator'?null:(u?.id||null),u?.role==='applicator'?null:(u?.branch_id||null),action,detail).run();}
 export default {
  async fetch(req,env){
   const url=new URL(req.url), path=url.pathname;
@@ -43,35 +45,47 @@ export default {
    }
    if(path==='/api/login'&&req.method==='POST'){
     const b=await body(req),u=await env.DB.prepare('SELECT * FROM users WHERE username=? AND active=1').bind(b.username||'').first();
-    if(!u||!await verifyPassword(b.password||'',u.password_hash))return json({error:'Username atau kata sandi salah.'},401);
+    if(!u||!await verifyPassword(b.password||'',u.password_hash)){const op=await env.DB.prepare('SELECT * FROM applicators WHERE username=? AND active=1').bind(b.username||'').first();if(!op||!await verifyPassword(b.password||'',op.password_hash))return json({error:'Username atau kata sandi salah.'},401);const t=token();await env.DB.prepare('INSERT INTO applicator_sessions(token_hash,applicator_id,expires_at) VALUES(?,?,?)').bind(await digest(t),op.id,Date.now()+7*86400000).run();await log(env.DB,{...op,role:'applicator'},'LOGIN','Masuk sebagai Aplikator');return json({token:t,user:{id:op.id,name:op.name,username:op.username,role:'applicator',role_label:'Aplikator',branch_id:null}});}
     const t=token();await env.DB.prepare('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)').bind(await digest(t),u.id,Date.now()+7*86400000).run();
     await log(env.DB,u,'LOGIN','Masuk ke aplikasi');
     return json({token:t,user:{id:u.id,name:u.name,username:u.username,role:u.role,role_label:roleLabel(u.role),branch_id:u.branch_id}});
    }
    const u=await auth(req,env);if(!u)return json({error:'Sesi berakhir. Silakan login kembali.'},401);
-   if(path==='/api/logout'&&req.method==='POST'){const raw=req.headers.get('authorization')?.replace(/^Bearer\s+/i,'');if(raw)await env.DB.prepare('DELETE FROM sessions WHERE token_hash=?').bind(await digest(raw)).run();return json({ok:true});}
+   if(path==='/api/logout'&&req.method==='POST'){const raw=req.headers.get('authorization')?.replace(/^Bearer\s+/i,'');if(raw){const h=await digest(raw);await env.DB.prepare('DELETE FROM sessions WHERE token_hash=?').bind(h).run();await env.DB.prepare('DELETE FROM applicator_sessions WHERE token_hash=?').bind(h).run();}return json({ok:true});}
    if(path==='/api/me')return json({user:{id:u.id,name:u.name,username:u.username,role:u.role,role_label:roleLabel(u.role),branch_id:u.branch_id}});
-   if(path==='/api/branches'&&req.method==='GET'){const rows=await env.DB.prepare(u.role==='owner'?'SELECT * FROM branches WHERE active=1 ORDER BY id':'SELECT * FROM branches WHERE id=? AND active=1').bind(...(u.role==='owner'?[]:[u.branch_id])).all();return json({branches:rows.results});}
+   if(path==='/api/branches'&&req.method==='GET'){const rows=await env.DB.prepare(['owner','applicator'].includes(u.role)?'SELECT * FROM branches WHERE active=1 ORDER BY id':'SELECT * FROM branches WHERE id=? AND active=1').bind(...(['owner','applicator'].includes(u.role)?[]:[u.branch_id])).all();return json({branches:rows.results});}
    if(path==='/api/branches'&&req.method==='POST'){
-    if(u.role!=='owner')return json({error:'Hanya Owner yang dapat menambah cabang.'},403);const b=await body(req);if(!b.name)return json({error:'Nama cabang wajib diisi.'},400);
+    if(!['owner','applicator'].includes(u.role))return json({error:'Hanya Owner atau Aplikator yang dapat menambah cabang.'},403);const b=await body(req);if(!b.name)return json({error:'Nama cabang wajib diisi.'},400);
     const r=await env.DB.prepare('INSERT INTO branches(name,address) VALUES(?,?)').bind(b.name,b.address||'').run();await log(env.DB,u,'CREATE_BRANCH',b.name);return json({ok:true,id:r.meta.last_row_id});
    }
    if(path==='/api/users'&&req.method==='GET'){
-    if(!canManageUsers(u))return json({error:'Tidak memiliki izin.'},403);
-    const rows=await env.DB.prepare(u.role==='owner'?'SELECT id,name,username,role,branch_id,active FROM users ORDER BY id DESC':'SELECT id,name,username,role,branch_id,active FROM users WHERE branch_id=? AND role!=\'owner\' ORDER BY id DESC').bind(...(u.role==='owner'?[]:[u.branch_id])).all();return json({users:rows.results});
+    if(!canManageUsers(u))return json({error:'Tidak memiliki izin.'},403);const top=['owner','applicator'].includes(u.role);
+    const rows=await env.DB.prepare(top?'SELECT id,name,username,role,branch_id,active FROM users ORDER BY id DESC':"SELECT id,name,username,role,branch_id,active FROM users WHERE branch_id=? AND role!='owner' ORDER BY id DESC").bind(...(top?[]:[u.branch_id])).all();
+    const apps=top?await env.DB.prepare("SELECT id,name,username,'applicator' role,NULL branch_id,active FROM applicators ORDER BY id DESC").all():{results:[]};
+    return json({users:[...rows.results,...apps.results.map(x=>({...x,id:'A-'+x.id}))]});
    }
    if(path==='/api/users'&&req.method==='POST'){
     if(!canManageUsers(u))return json({error:'Tidak memiliki izin.'},403);const b=await body(req);if(!b.name||!b.username||!b.password||String(b.password).length<2)return json({error:'Data akun belum lengkap atau kata sandi kurang dari 2 karakter.'},400);
-    const role=['admin','manager','cashier'].includes(b.role)?b.role:'cashier';const branch=u.role==='owner'?Number(b.branch_id||u.branch_id):u.branch_id;
-    if(!allowedBranch(u,branch))return json({error:'Cabang tidak diizinkan.'},403);
+    const role=['applicator','owner','admin','manager','cashier'].includes(b.role)?b.role:'cashier';
+    if(role==='applicator'){if(!['owner','applicator'].includes(u.role))return json({error:'Hanya Owner atau Aplikator yang dapat membuat akun Aplikator.'},403);await env.DB.prepare('INSERT INTO applicators(name,username,password_hash) VALUES(?,?,?)').bind(b.name,b.username,await hashPassword(b.password)).run();await log(env.DB,u,'CREATE_APPLICATOR',b.username);return json({ok:true});}
+    if(role==='owner'&&!['owner','applicator'].includes(u.role))return json({error:'Tidak memiliki izin membuat Owner.'},403);
+    const branch=['owner','applicator'].includes(u.role)?Number(b.branch_id||u.branch_id):u.branch_id;if(!allowedBranch(u,branch))return json({error:'Cabang tidak diizinkan.'},403);
     await env.DB.prepare('INSERT INTO users(name,username,password_hash,role,branch_id) VALUES(?,?,?,?,?)').bind(b.name,b.username,await hashPassword(b.password),role,branch).run();await log(env.DB,u,'CREATE_USER',b.username+' / '+role);return json({ok:true});
+   }
+   if(path.startsWith('/api/users/')&&(req.method==='PUT'||req.method==='DELETE')){
+    if(!['applicator','owner','admin'].includes(u.role))return json({error:'Tidak memiliki izin.'},403);const rawId=path.split('/').pop(),isApp=rawId.startsWith('A-'),id=Number(isApp?rawId.slice(2):rawId);if(!Number.isInteger(id)||id<1)return json({error:'Akun tidak valid.'},400);if(isApp&&!['applicator','owner'].includes(u.role))return json({error:'Tidak memiliki izin.'},403);
+    if(req.method==='DELETE'){if(isApp){const n=await env.DB.prepare('SELECT COUNT(*) n FROM applicators WHERE active=1').first();if(Number(n.n)<=1)return json({error:'Minimal harus ada satu akun Aplikator aktif.'},400);await env.DB.prepare('DELETE FROM applicator_sessions WHERE applicator_id=?').bind(id).run();await env.DB.prepare('DELETE FROM applicators WHERE id=?').bind(id).run();}else{const target=await env.DB.prepare('SELECT * FROM users WHERE id=?').bind(id).first();if(!target)return json({error:'Akun tidak ditemukan.'},404);if(target.role==='owner'&&!['applicator','owner'].includes(u.role))return json({error:'Hanya Aplikator yang dapat menghapus Owner.'},403);if(!allowedBranch(u,target.branch_id))return json({error:'Akses cabang ditolak.'},403);if(target.id===u.id&&u.role!=='applicator')return json({error:'Tidak dapat menghapus akun yang sedang digunakan.'},400);await env.DB.prepare('DELETE FROM sessions WHERE user_id=?').bind(id).run();await env.DB.prepare('DELETE FROM users WHERE id=?').bind(id).run();}await log(env.DB,u,'DELETE_USER',rawId);return json({ok:true});}
+    const b=await body(req);if(!b.name||!b.username)return json({error:'Nama dan username wajib diisi.'},400);if(b.password&&String(b.password).length<2)return json({error:'Kata sandi minimal 2 karakter.'},400);
+    if(isApp){if(!['applicator','owner'].includes(u.role))return json({error:'Tidak memiliki izin.'},403);await env.DB.prepare("UPDATE applicators SET name=?,username=?,password_hash=CASE WHEN ?='' THEN password_hash ELSE ? END,active=? WHERE id=?").bind(b.name,b.username,b.password||'',b.password?await hashPassword(b.password):'',b.active===false?0:1,id).run();}
+    else{const target=await env.DB.prepare('SELECT * FROM users WHERE id=?').bind(id).first();if(!target)return json({error:'Akun tidak ditemukan.'},404);if(!allowedBranch(u,target.branch_id)||(target.role==='owner'&&!['applicator','owner'].includes(u.role)))return json({error:'Tidak memiliki izin mengubah akun ini.'},403);const role=['owner','admin','manager','cashier'].includes(b.role)?b.role:target.role;const branch=['applicator','owner'].includes(u.role)?Number(b.branch_id||target.branch_id):target.branch_id;await env.DB.prepare("UPDATE users SET name=?,username=?,role=?,branch_id=?,active=?,password_hash=CASE WHEN ?='' THEN password_hash ELSE ? END WHERE id=?").bind(b.name,b.username,role,branch,b.active===false?0:1,b.password||'',b.password?await hashPassword(b.password):'',id).run();}
+    await log(env.DB,u,'UPDATE_USER',rawId);return json({ok:true});
    }
    if(path==='/api/products'&&req.method==='GET'){
     const branch=url.searchParams.get('branch')||u.branch_id;if(!allowedBranch(u,branch))return json({error:'Akses cabang ditolak.'},403);
     const rows=await env.DB.prepare('SELECT p.*,c.name category FROM products p LEFT JOIN categories c ON c.id=p.category_id WHERE p.branch_id=? AND p.active=1 ORDER BY p.name').bind(branch).all();return json({products:rows.results});
    }
    if(path==='/api/products'&&req.method==='POST'){
-    if(!['owner','admin','manager'].includes(u.role))return json({error:'Kasir tidak dapat mengubah produk.'},403);const b=await body(req),branch=u.role==='owner'?Number(b.branch_id||u.branch_id):u.branch_id;if(!allowedBranch(u,branch))return json({error:'Akses cabang ditolak.'},403);if(!b.name||Number(b.price)<0)return json({error:'Nama dan harga produk wajib benar.'},400);
+    if(!['applicator','owner','admin','manager'].includes(u.role))return json({error:'Kasir tidak dapat mengubah produk.'},403);const b=await body(req),branch=u.role==='owner'?Number(b.branch_id||u.branch_id):u.branch_id;if(!allowedBranch(u,branch))return json({error:'Akses cabang ditolak.'},403);if(!b.name||Number(b.price)<0)return json({error:'Nama dan harga produk wajib benar.'},400);
     await env.DB.prepare('INSERT INTO products(name,sku,barcode,price,cost,stock,branch_id) VALUES(?,?,?,?,?,?,?)').bind(b.name,b.sku||'',b.barcode||'',Number(b.price)||0,Number(b.cost)||0,Number(b.stock)||0,branch).run();await log(env.DB,u,'CREATE_PRODUCT',b.name);return json({ok:true});
    }
    if(path.startsWith('/api/products/')&&req.method==='DELETE'){
@@ -96,7 +110,7 @@ export default {
     const recent=await env.DB.prepare('SELECT invoice,total,payment_method,created_at FROM transactions WHERE branch_id=? ORDER BY id DESC LIMIT 6').bind(branch).all();
     return json({today,stock,recent:recent.results});
    }
-   if(path==='/api/logs'&&req.method==='GET'){if(!['owner','admin'].includes(u.role))return json({error:'Tidak memiliki izin.'},403);const rows=await env.DB.prepare(u.role==='owner'?'SELECT l.*,u.name user_name FROM activity_logs l LEFT JOIN users u ON u.id=l.user_id ORDER BY l.id DESC LIMIT 100':'SELECT l.*,u.name user_name FROM activity_logs l LEFT JOIN users u ON u.id=l.user_id WHERE l.branch_id=? ORDER BY l.id DESC LIMIT 100').bind(...(u.role==='owner'?[]:[u.branch_id])).all();return json({logs:rows.results});}
+   if(path==='/api/logs'&&req.method==='GET'){if(!['applicator','owner','admin'].includes(u.role))return json({error:'Tidak memiliki izin.'},403);const rows=await env.DB.prepare(['applicator','owner'].includes(u.role)?'SELECT l.*,u.name user_name FROM activity_logs l LEFT JOIN users u ON u.id=l.user_id ORDER BY l.id DESC LIMIT 100':'SELECT l.*,u.name user_name FROM activity_logs l LEFT JOIN users u ON u.id=l.user_id WHERE l.branch_id=? ORDER BY l.id DESC LIMIT 100').bind(...(['applicator','owner'].includes(u.role)?[]:[u.branch_id])).all();return json({logs:rows.results});}
    return json({error:'Endpoint tidak ditemukan.'},404);
   }catch(e){return json({error:'Kesalahan server: '+e.message},500);}
  }
