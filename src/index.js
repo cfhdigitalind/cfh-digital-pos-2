@@ -62,7 +62,15 @@ export default {
     const customerAuth=async()=>{if(!customerToken)return null;return await env.DB.prepare('SELECT c.* FROM customer_sessions s JOIN customers c ON c.id=s.customer_id WHERE s.token_hash=? AND s.expires_at>? AND c.active=1').bind(await digest(customerToken),Date.now()).first();};
     if(path==='/api/customer/register'&&req.method==='POST'){
      const b=await body(req);if(!b.name||!b.phone||!b.password||String(b.password).length<2)return json({error:'Nama, nomor HP, dan kata sandi minimal 2 karakter wajib diisi.'},400);
-     const result=await env.DB.prepare('INSERT INTO customers(name,phone,email,password_hash) VALUES(?,?,?,?)').bind(b.name.trim(),b.phone.trim(),b.email||'',await hashPassword(b.password)).run();
+     let result;
+     try{
+      result=await env.DB.prepare('INSERT INTO customers(name,phone,email,password_hash) VALUES(?,?,?,?)').bind(b.name.trim(),b.phone.trim(),b.email||'',await hashPassword(b.password)).run();
+     }catch(e){
+      if(String(e?.message||e).includes('customers.phone')||String(e?.message||e).includes('UNIQUE constraint failed')){
+       return json({error:'Nomor HP ini sudah terdaftar. Silakan masuk menggunakan nomor HP dan kata sandi Anda.'},409);
+      }
+      throw e;
+     }
      const t=token();await env.DB.prepare('INSERT INTO customer_sessions(token_hash,customer_id,expires_at) VALUES(?,?,?)').bind(await digest(t),result.meta.last_row_id,Date.now()+30*86400000).run();
      return json({ok:true,token:t,customer:{id:result.meta.last_row_id,name:b.name,phone:b.phone}});
     }
