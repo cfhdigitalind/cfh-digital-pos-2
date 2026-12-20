@@ -14,7 +14,7 @@ import android.view.View;
 import android.widget.Toast;
 
 public class MainActivity extends Activity {
-    private static final int CAMERA_REQUEST = 71;
+    private static final int CAMERA_REQUEST = 71; // Dedicated CFH MART scanner companion
     private WebView webView;
     private PermissionRequest pendingRequest;
 
