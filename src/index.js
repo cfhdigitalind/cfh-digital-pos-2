@@ -132,6 +132,7 @@ export default {
    if(path==='/api/scanner/pair'&&req.method==='POST'){
     if(u.role!=='cashier')return json({error:'Fitur pairing scanner HP hanya untuk akun Kasir.'},403);
     const code=String(Math.floor(100000+Math.random()*900000));
+    await env.DB.prepare('DELETE FROM scanner_events WHERE pair_id IN (SELECT id FROM scanner_pairs WHERE user_id=? OR expires_at<=?)').bind(u.id,Date.now()).run();
     await env.DB.prepare('DELETE FROM scanner_pairs WHERE user_id=? OR expires_at<=?').bind(u.id,Date.now()).run();
     const result=await env.DB.prepare('INSERT INTO scanner_pairs(code,user_id,branch_id,expires_at) VALUES(?,?,?,?)').bind(code,u.id,u.branch_id,Date.now()+5*60*1000).run();
     return json({ok:true,code,pair_id:result.meta.last_row_id,expires_in:300});
