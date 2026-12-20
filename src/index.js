@@ -180,7 +180,8 @@ export default {
      const updated=await env.DB.prepare('SELECT id,name,barcode,stock FROM products WHERE id=?').bind(existing.id).first();
      return json({ok:true,created:false,product:updated,added:qty});
     }
-    if(price<=0)return json({error:'Produk baru wajib memiliki harga jual lebih dari 0.'},400);\n    const result=await env.DB.prepare('INSERT INTO products(name,sku,barcode,price,cost,stock,branch_id) VALUES(?,?,?,?,?,?,?)').bind(name,barcode,barcode,price,cost,qty,branch).run();
+    if(price<=0)return json({error:'Produk baru wajib memiliki harga jual lebih dari 0.'},400);
+    const result=await env.DB.prepare('INSERT INTO products(name,sku,barcode,price,cost,stock,branch_id) VALUES(?,?,?,?,?,?,?)').bind(name,barcode,barcode,price,cost,qty,branch).run();
     await log(env.DB,u,'CREATE_PRODUCT_STOCK_IN',name+' / '+qty+' (barcode '+barcode+')');
     return json({ok:true,created:true,product:{id:result.meta.last_row_id,name,barcode,stock:qty},added:qty});
    }
