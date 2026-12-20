@@ -111,8 +111,8 @@ export default {
     return json({error:'Endpoint pelanggan tidak ditemukan.'},404);
    }
    if(path==='/api/scanner/connect'&&req.method==='POST'){
-    const b=await body(req),code=String(b.code||'').replace(/\\D/g,'').slice(0,6);
-    if(!/^\\d{6}$/.test(code))return json({error:'Masukkan kode pairing 6 angka.'},400);
+    const b=await body(req),code=String(b.code||'').replace(/\D/g,'').slice(0,6);
+    if(!/^\d{6}$/.test(code))return json({error:'Masukkan kode pairing 6 angka.'},400);
     const pair=await env.DB.prepare('SELECT * FROM scanner_pairs WHERE code=? AND expires_at>?').bind(code,Date.now()).first();
     if(!pair)return json({error:'Kode pairing tidak ditemukan atau sudah kedaluwarsa. Buat kode baru di layar kasir.'},404);
     const scannerToken=token(),hash=await digest(scannerToken);
@@ -120,7 +120,7 @@ export default {
     return json({ok:true,scanner_token:scannerToken,mode:'cashier'});
    }
    if(path==='/api/scanner/scan'&&req.method==='POST'){
-    const b=await body(req),raw=String(req.headers.get('authorization')||'').replace(/^Bearer\\s+/i,''),hash=await digest(raw);
+    const b=await body(req),raw=String(req.headers.get('authorization')||'').replace(/^Bearer\s+/i,''),hash=await digest(raw);
     const pair=await env.DB.prepare('SELECT * FROM scanner_pairs WHERE scanner_token_hash=? AND expires_at>?').bind(hash,Date.now()).first();
     if(!raw||!pair)return json({error:'Scanner belum terhubung atau pairing sudah berakhir.'},401);
     const barcode=String(b.barcode||'').trim();
