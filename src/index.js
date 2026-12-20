@@ -156,13 +156,17 @@ export default {
     if(!/^\\d{8,14}$/.test(code))return json({error:'Barcode harus 8–14 digit.'},400);
     const cached=await env.DB.prepare('SELECT id,name,barcode,price,cost,stock FROM products WHERE barcode=? AND active=1 ORDER BY id LIMIT 1').bind(code).first();
     if(cached)return json({found:true,source:'database',product:cached});
-    try{
-     const response=await fetch('https://world.openfoodfacts.org/api/v2/product/'+encodeURIComponent(code)+'.json',{headers:{'User-Agent':'CFH-Digital-Mart-Stock-App/1.0 (contact: support@cfhdigitalind.com)'}});
-     if(!response.ok)return json({found:false,source:'openfoodfacts'});
-     const data=await response.json(),p=data.product||{};
-     if(data.status!==1)return json({found:false,source:'openfoodfacts'});
-     return json({found:true,source:'openfoodfacts',product:{name:p.product_name||p.product_name_id||p.generic_name||'',barcode:code,brand:p.brands||'',category:p.categories_tags?.[0]?.replace(/^en:/,'')||'',image:p.image_front_small_url||p.image_url||''}});
-    }catch(e){return json({found:false,source:'openfoodfacts',warning:'Pencarian internet tidak tersedia saat ini.'});}
+    const catalogs=['world.openfoodfacts.org','world.openproductsfacts.org','world.openbeautyfacts.org'];
+    for(const host of catalogs){
+     try{
+      const response=await fetch('https://'+host+'/api/v2/product/'+encodeURIComponent(code)+'.json',{headers:{'User-Agent':'CFH-Digital-Mart-Stock-App/1.0'}});
+      if(!response.ok)continue;
+      const data=await response.json(),p=data.product||{};
+      const name=p.product_name||p.product_name_id||p.generic_name||p.product_name_en||'';
+      if(data.status===1&&name)return json({found:true,source:host,product:{name,barcode:code,brand:p.brands||'',category:p.categories_tags?.[0]?.replace(/^[a-z]{2}:/,'')||'',image:p.image_front_small_url||p.image_url||''}});
+     }catch(e){}
+    }
+    return json({found:false,source:'public-catalogs',warning:'Barcode belum ditemukan pada katalog publik.'});
    }
    if(path==='/api/stock-in'&&req.method==='POST'){
     if(!['applicator','owner','admin','manager'].includes(u.role))return json({error:'Akun ini tidak memiliki izin menambah stok.'},403);
