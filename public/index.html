@@ -128,7 +128,41 @@ function canSee(p){const r=state.user.role;if(r==='cashier')return p==='pos';if(
 async function logout(call=true){document.body.classList.remove('cashier');if(call&&state.token)try{await api('/logout',{method:'POST'})}catch{}state.token=null;state.user=null;localStorage.removeItem('cfhpos2_token');showAuth(false)}
 $('#logout').onclick=()=>logout();$('#menuBtn').onclick=()=>$('#sidebar').classList.toggle('open');
 document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>navigate(b.dataset.page));
-let productRefreshTimer=null,productRefreshBusy=false;function stopProductAutoRefresh(){if(productRefreshTimer){clearInterval(productRefreshTimer);productRefreshTimer=null}}function startProductAutoRefresh(){stopProductAutoRefresh();productRefreshTimer=setInterval(async()=>{if(state.page!=='products'||productRefreshBusy)return;productRefreshBusy=true;try{const d=await api('/products?branch='+state.branch);state.products=d.products||[];const tableEl=$('#productTable');if(tableEl){const filter=$('#filterProducts');const q=(filter?.value||'').toLowerCase();tableEl.innerHTML=productTable(state.products.filter(x=>String(x.name||'').toLowerCase().includes(q)||String(x.sku||x.barcode||'').toLowerCase().includes(q)))}}catch(e){}finally{productRefreshBusy=false}},1000)}
+let productRefreshTimer = null;
+let productRefreshBusy = false;
+
+function stopProductAutoRefresh() {
+  if (productRefreshTimer) {
+    clearInterval(productRefreshTimer);
+    productRefreshTimer = null;
+  }
+}
+
+function startProductAutoRefresh() {
+  stopProductAutoRefresh();
+  productRefreshTimer = setInterval(async function () {
+    if (state.page !== 'products' || productRefreshBusy) return;
+    productRefreshBusy = true;
+    try {
+      const data = await api('/products?branch=' + state.branch);
+      state.products = data.products || [];
+      const tableEl = document.querySelector('#productTable');
+      if (tableEl) {
+        const filter = document.querySelector('#filterProducts');
+        const query = (filter && filter.value ? filter.value : '').toLowerCase();
+        const filtered = state.products.filter(function (item) {
+          return String(item.name || '').toLowerCase().includes(query) ||
+            String(item.sku || item.barcode || '').toLowerCase().includes(query);
+        });
+        tableEl.innerHTML = productTable(filtered);
+      }
+    } catch (error) {
+      // Retry automatically on the next interval.
+    } finally {
+      productRefreshBusy = false;
+    }
+  }, 1000);
+}
 async function navigate(p){stopProductAutoRefresh();if(!canSee(p))return;state.page=p;$('#sidebar').classList.remove('open');document.querySelectorAll('[data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page===p));$('#pageTitle').textContent=({dashboard:'Dashboard',pos:'Kasir / Penjualan',products:'Produk & Stok',transactions:'Riwayat Transaksi',branches:'Kelola Cabang',users:'Kelola Pengguna',logs:'Log Aktivitas',customerOrders:'Pesanan Pelanggan'})[p];try{if(p==='dashboard')await dashboard();if(p==='pos')await pos();if(p==='products')await products();if(p==='transactions')await transactions();if(p==='branches')await branches();if(p==='users')await users();if(p==='logs')await logs();if(p==='customerOrders')await customerOrders()}catch(e){$('#view').innerHTML='<div class="notice">'+esc(e.message)+'</div>'}}
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function branchSelect(){return ['owner','applicator'].includes(state.user.role)?'<select id="branchSelect">'+state.branches.map(b=>'<option value="'+b.id+'" '+(b.id==state.branch?'selected':'')+'>'+esc(b.name)+'</option>').join('')+'</select>':''}
