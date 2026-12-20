@@ -40,7 +40,28 @@ async function stopCamera(){if(scanner&&scanner.isScanning){try{await scanner.st
 $('startScan').onclick=startCamera;$('stopScan').onclick=stopCamera;
 $('saveBtn').onclick=async()=>{const barcode=$('barcode').value.trim(),name=$('productName').value.trim(),quantity=Number($('quantity').value);if(!name){msg('saveMsg','Nama produk wajib diisi.','bad');return}if(!Number.isInteger(quantity)||quantity<1){msg('saveMsg','Jumlah stok minimal 1.','bad');return}try{$('saveBtn').disabled=true;const d=await api('/stock-in',{method:'POST',body:JSON.stringify({barcode,name,quantity,price:Number($('price').value)||0,cost:Number($('cost').value)||0,branch_id:Number($('branch').value)})});msg('saveMsg',(d.created?'Produk baru berhasil dibuat.':'Stok produk berhasil ditambahkan.')+'\n'+d.product.name+'\nStok sekarang: '+d.product.stock,'good');$('quantity').value='1';foundProduct=d.product}catch(e){msg('saveMsg',e.message,'bad')}finally{$('saveBtn').disabled=false}};
 $('barcode').addEventListener('keydown',e=>{if(e.key==='Enter')lookup($('barcode').value)});
-try{token=sessionStorage.getItem('cfh_stock_token')||'';user=JSON.parse(sessionStorage.getItem('cfh_stock_user')||'null');if(token&&user)showApp()}catch(e){}
-if('serviceWorker'in navigator)window.addEventListener('load',()=>navigator.serviceWorker.register('/stok-sw.js').catch(()=>{}));
+async function restoreSession(){
+  try {
+    token = sessionStorage.getItem('cfh_stock_token') || '';
+    user = JSON.parse(sessionStorage.getItem('cfh_stock_user') || 'null');
+    if (!token || !user) return;
+    const current = await api('/me');
+    user = current.user;
+    sessionStorage.setItem('cfh_stock_user', JSON.stringify(user));
+    await showApp();
+  } catch (error) {
+    token = '';
+    user = null;
+    sessionStorage.removeItem('cfh_stock_token');
+    sessionStorage.removeItem('cfh_stock_user');
+    $('loginCard').classList.remove('hidden');
+    $('app').classList.add('hidden');
+    msg('loginMsg', 'Sesi sebelumnya sudah berakhir. Silakan masuk kembali.', 'bad');
+  }
+}
+restoreSession();
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('/stok-sw.js').catch(() => {}));
+}
 </script>
 </body></html>
