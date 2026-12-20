@@ -151,6 +151,35 @@ export default {
     else{const target=await env.DB.prepare('SELECT * FROM users WHERE id=?').bind(id).first();if(!target)return json({error:'Akun tidak ditemukan.'},404);if(!allowedBranch(u,target.branch_id)||(target.role==='owner'&&!['applicator','owner'].includes(u.role)))return json({error:'Tidak memiliki izin mengubah akun ini.'},403);if(b.role==='owner'&&!['applicator','owner'].includes(u.role))return json({error:'Hanya Aplikator atau Owner yang dapat memberikan peran Owner.'},403);const role=['owner','admin','manager','cashier'].includes(b.role)?b.role:target.role;const branch=['applicator','owner'].includes(u.role)?Number(b.branch_id||target.branch_id):target.branch_id;await env.DB.prepare("UPDATE users SET name=?,username=?,role=?,branch_id=?,active=?,password_hash=CASE WHEN ?='' THEN password_hash ELSE ? END WHERE id=?").bind(b.name,b.username,role,branch,b.active===false?0:1,b.password||'',b.password?await hashPassword(b.password):'',id).run();}
     await log(env.DB,u,'UPDATE_USER',rawId);return json({ok:true});
    }
+   if(path==='/api/barcode-lookup'&&req.method==='GET'){
+    const code=String(url.searchParams.get('code')||'').trim();
+    if(!/^\\d{8,14}$/.test(code))return json({error:'Barcode harus 8–14 digit.'},400);
+    const cached=await env.DB.prepare('SELECT id,name,barcode,price,cost,stock FROM products WHERE barcode=? AND active=1 ORDER BY id LIMIT 1').bind(code).first();
+    if(cached)return json({found:true,source:'database',product:cached});
+    try{
+     const response=await fetch('https://world.openfoodfacts.org/api/v2/product/'+encodeURIComponent(code)+'.json',{headers:{'User-Agent':'CFH-Digital-Mart-Stock-App/1.0 (contact: support@cfhdigitalind.com)'}});
+     if(!response.ok)return json({found:false,source:'openfoodfacts'});
+     const data=await response.json(),p=data.product||{};
+     if(data.status!==1)return json({found:false,source:'openfoodfacts'});
+     return json({found:true,source:'openfoodfacts',product:{name:p.product_name||p.product_name_id||p.generic_name||'',barcode:code,brand:p.brands||'',category:p.categories_tags?.[0]?.replace(/^en:/,'')||'',image:p.image_front_small_url||p.image_url||''}});
+    }catch(e){return json({found:false,source:'openfoodfacts',warning:'Pencarian internet tidak tersedia saat ini.'});}
+   }
+   if(path==='/api/stock-in'&&req.method==='POST'){
+    if(!['applicator','owner','admin','manager'].includes(u.role))return json({error:'Akun ini tidak memiliki izin menambah stok.'},403);
+    const b=await body(req),barcode=String(b.barcode||'').trim(),name=String(b.name||'').trim(),qty=Math.floor(Number(b.quantity)),branch=['applicator','owner'].includes(u.role)?Number(b.branch_id||u.branch_id):Number(u.branch_id);
+    if(!/^\\d{8,14}$/.test(barcode)||!name||!Number.isSafeInteger(qty)||qty<1||qty>100000)return json({error:'Barcode, nama produk, dan jumlah stok harus diisi dengan benar.'},400);
+    if(!allowedBranch(u,branch))return json({error:'Akses cabang ditolak.'},403);
+    const existing=await env.DB.prepare('SELECT id,name,stock FROM products WHERE barcode=? AND branch_id=? AND active=1 ORDER BY id LIMIT 1').bind(barcode,branch).first();
+    if(existing){
+     await env.DB.prepare('UPDATE products SET stock=stock+?,updated_at=CURRENT_TIMESTAMP WHERE id=?').bind(qty,existing.id).run();
+     await log(env.DB,u,'STOCK_IN',existing.name+' / +'+qty+' (barcode '+barcode+')');
+     const updated=await env.DB.prepare('SELECT id,name,barcode,stock FROM products WHERE id=?').bind(existing.id).first();
+     return json({ok:true,created:false,product:updated,added:qty});
+    }
+    const result=await env.DB.prepare('INSERT INTO products(name,sku,barcode,price,cost,stock,branch_id) VALUES(?,?,?,?,?,?,?)').bind(name,barcode,barcode,0,0,qty,branch).run();
+    await log(env.DB,u,'CREATE_PRODUCT_STOCK_IN',name+' / '+qty+' (barcode '+barcode+')');
+    return json({ok:true,created:true,product:{id:result.meta.last_row_id,name,barcode,stock:qty},added:qty});
+   }
    if(path==='/api/products'&&req.method==='GET'){
     const branch=url.searchParams.get('branch')||u.branch_id;if(!allowedBranch(u,branch))return json({error:'Akses cabang ditolak.'},403);
     const rows=await env.DB.prepare('SELECT p.*,c.name category FROM products p LEFT JOIN categories c ON c.id=p.category_id WHERE p.branch_id=? AND p.active=1 ORDER BY p.name').bind(branch).all();return json({products:rows.results});
