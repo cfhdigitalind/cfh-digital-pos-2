@@ -138,7 +138,7 @@ export default {
     return json({ok:true,code,pair_id:result.meta.last_row_id,expires_in:300});
    }
    if(path==='/api/scanner/events'&&req.method==='GET'){
-    if(u.role!=='cashier')return json({error:'Hanya akun Kasir yang dapat mengambil hasil scan.'},403);
+    if(!['cashier','applicator','owner','admin','manager'].includes(u.role))return json({error:'Akun tidak diizinkan mengambil hasil scan.'},403);
     const pair=await env.DB.prepare('SELECT id FROM scanner_pairs WHERE user_id=? AND branch_id=? AND expires_at>? ORDER BY id DESC LIMIT 1').bind(u.id,u.branch_id,Date.now()).first();
     if(!pair)return json({events:[],paired:false});
     const rows=await env.DB.prepare('SELECT id,barcode FROM scanner_events WHERE pair_id=? AND consumed=0 ORDER BY id LIMIT 20').bind(pair.id).all();
