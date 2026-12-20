@@ -153,7 +153,7 @@ export default {
    }
    if(path==='/api/barcode-lookup'&&req.method==='GET'){
     const code=String(url.searchParams.get('code')||'').trim();
-    if(!/^\\d{8,14}$/.test(code))return json({error:'Barcode harus 8–14 digit.'},400);
+    if(!/^\d{8,14}$/.test(code))return json({error:'Barcode harus 8–14 digit.'},400);
     const cached=await env.DB.prepare('SELECT id,name,barcode,price,cost,stock FROM products WHERE barcode=? AND active=1 ORDER BY id LIMIT 1').bind(code).first();
     if(cached)return json({found:true,source:'database',product:cached});
     const catalogs=['world.openfoodfacts.org','world.openproductsfacts.org','world.openbeautyfacts.org'];
@@ -171,7 +171,7 @@ export default {
    if(path==='/api/stock-in'&&req.method==='POST'){
     if(!['applicator','owner','admin','manager'].includes(u.role))return json({error:'Akun ini tidak memiliki izin menambah stok.'},403);
     const b=await body(req),barcode=String(b.barcode||'').trim(),name=String(b.name||'').trim(),qty=Math.floor(Number(b.quantity)),price=Math.max(0,Math.floor(Number(b.price)||0)),cost=Math.max(0,Math.floor(Number(b.cost)||0)),branch=['applicator','owner'].includes(u.role)?Number(b.branch_id||u.branch_id):Number(u.branch_id);
-    if(!/^\\d{8,14}$/.test(barcode)||!name||!Number.isSafeInteger(qty)||qty<1||qty>100000)return json({error:'Barcode, nama produk, dan jumlah stok harus diisi dengan benar.'},400);
+    if(!/^\d{8,14}$/.test(barcode)||!name||!Number.isSafeInteger(qty)||qty<1||qty>100000)return json({error:'Barcode, nama produk, dan jumlah stok harus diisi dengan benar.'},400);
     if(!allowedBranch(u,branch))return json({error:'Akses cabang ditolak.'},403);
     const existing=await env.DB.prepare('SELECT id,name,stock FROM products WHERE barcode=? AND branch_id=? AND active=1 ORDER BY id LIMIT 1').bind(barcode,branch).first();
     if(existing){
