@@ -249,6 +249,17 @@ export default {
     await log(env.DB,u,'UPDATE_CUSTOMER_ORDER','Pesanan pelanggan #'+id+' menjadi '+status);
     return json({ok:true,id,status});
    }
+   const productMatch=path.match(/^\/api\/products\/(\d+)$/);
+   if(productMatch&&req.method==='PUT'){
+    if(!['applicator','owner','admin','manager'].includes(u.role))return json({error:'Tidak memiliki izin mengubah harga produk.'},403);
+    const id=Number(productMatch[1]),b=await body(req),price=Number(b.price);
+    if(!Number.isSafeInteger(price)||price<=0)return json({error:'Harga jual harus lebih dari 0.'},400);
+    const p=await env.DB.prepare('SELECT id,name,branch_id FROM products WHERE id=? AND active=1').bind(id).first();
+    if(!p||!allowedBranch(u,p.branch_id))return json({error:'Produk tidak ditemukan atau akses cabang ditolak.'},404);
+    await env.DB.prepare('UPDATE products SET price=?,updated_at=CURRENT_TIMESTAMP WHERE id=?').bind(price,id).run();
+    await log(env.DB,u,'UPDATE_PRODUCT_PRICE',p.name+' / harga jual Rp '+price);
+    return json({ok:true,id,price});
+   }
    if(path.startsWith('/api/products/')&&req.method==='DELETE'){
     if(!['owner','admin','manager'].includes(u.role))return json({error:'Tidak memiliki izin.'},403);const id=Number(path.split('/').pop()),p=await env.DB.prepare('SELECT * FROM products WHERE id=?').bind(id).first();if(!p||!allowedBranch(u,p.branch_id))return json({error:'Produk tidak ditemukan.'},404);await env.DB.prepare('UPDATE products SET active=0 WHERE id=?').bind(id).run();return json({ok:true});
    }
