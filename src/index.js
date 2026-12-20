@@ -14,6 +14,8 @@ const schema = [
 `CREATE TABLE IF NOT EXISTS customer_orders (id INTEGER PRIMARY KEY AUTOINCREMENT,customer_id INTEGER NOT NULL REFERENCES customers(id),branch_id INTEGER NOT NULL REFERENCES branches(id),status TEXT NOT NULL DEFAULT 'menunggu',subtotal INTEGER NOT NULL,total INTEGER NOT NULL,notes TEXT DEFAULT '',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
 `CREATE TABLE IF NOT EXISTS customer_order_items (id INTEGER PRIMARY KEY AUTOINCREMENT,order_id INTEGER NOT NULL REFERENCES customer_orders(id),product_id INTEGER REFERENCES products(id),product_name TEXT NOT NULL,price INTEGER NOT NULL,quantity INTEGER NOT NULL,line_total INTEGER NOT NULL)`,
 `CREATE TABLE IF NOT EXISTS customer_points_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT,customer_id INTEGER NOT NULL REFERENCES customers(id),order_id INTEGER REFERENCES customer_orders(id),points INTEGER NOT NULL,description TEXT DEFAULT '',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+`CREATE TABLE IF NOT EXISTS scanner_pairs (id INTEGER PRIMARY KEY AUTOINCREMENT,code TEXT NOT NULL UNIQUE,user_id INTEGER NOT NULL REFERENCES users(id),branch_id INTEGER NOT NULL REFERENCES branches(id),scanner_token_hash TEXT,expires_at INTEGER NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+`CREATE TABLE IF NOT EXISTS scanner_events (id INTEGER PRIMARY KEY AUTOINCREMENT,pair_id INTEGER NOT NULL REFERENCES scanner_pairs(id),barcode TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,consumed INTEGER NOT NULL DEFAULT 0)`,
 `CREATE TABLE IF NOT EXISTS loyalty_settings (id INTEGER PRIMARY KEY CHECK(id=1),enabled INTEGER NOT NULL DEFAULT 0,spend_amount INTEGER NOT NULL DEFAULT 10000,points_per_spend INTEGER NOT NULL DEFAULT 1,redeem_points INTEGER NOT NULL DEFAULT 100,redeem_value INTEGER NOT NULL DEFAULT 5000)`,
 `INSERT OR IGNORE INTO loyalty_settings(id) VALUES(1)`
 ];
@@ -108,7 +110,40 @@ export default {
     }
     return json({error:'Endpoint pelanggan tidak ditemukan.'},404);
    }
+   if(path==='/api/scanner/connect'&&req.method==='POST'){
+    const b=await body(req),code=String(b.code||'').replace(/\\D/g,'').slice(0,6);
+    if(!/^\\d{6}$/.test(code))return json({error:'Masukkan kode pairing 6 angka.'},400);
+    const pair=await env.DB.prepare('SELECT * FROM scanner_pairs WHERE code=? AND expires_at>?').bind(code,Date.now()).first();
+    if(!pair)return json({error:'Kode pairing tidak ditemukan atau sudah kedaluwarsa. Buat kode baru di layar kasir.'},404);
+    const scannerToken=token(),hash=await digest(scannerToken);
+    await env.DB.prepare('UPDATE scanner_pairs SET scanner_token_hash=? WHERE id=?').bind(hash,pair.id).run();
+    return json({ok:true,scanner_token:scannerToken,mode:'cashier'});
+   }
+   if(path==='/api/scanner/scan'&&req.method==='POST'){
+    const b=await body(req),raw=String(req.headers.get('authorization')||'').replace(/^Bearer\\s+/i,''),hash=await digest(raw);
+    const pair=await env.DB.prepare('SELECT * FROM scanner_pairs WHERE scanner_token_hash=? AND expires_at>?').bind(hash,Date.now()).first();
+    if(!raw||!pair)return json({error:'Scanner belum terhubung atau pairing sudah berakhir.'},401);
+    const barcode=String(b.barcode||'').trim();
+    if(!/^[A-Za-z0-9-]{4,32}$/.test(barcode))return json({error:'Barcode tidak valid.'},400);
+    await env.DB.prepare('INSERT INTO scanner_events(pair_id,barcode) VALUES(?,?)').bind(pair.id,barcode).run();
+    return json({ok:true,received:true});
+   }
    const u=await auth(req,env);if(!u)return json({error:'Sesi berakhir. Silakan login kembali.'},401);
+   if(path==='/api/scanner/pair'&&req.method==='POST'){
+    if(u.role!=='cashier')return json({error:'Fitur pairing scanner HP hanya untuk akun Kasir.'},403);
+    const code=String(Math.floor(100000+Math.random()*900000));
+    await env.DB.prepare('DELETE FROM scanner_pairs WHERE user_id=? OR expires_at<=?').bind(u.id,Date.now()).run();
+    const result=await env.DB.prepare('INSERT INTO scanner_pairs(code,user_id,branch_id,expires_at) VALUES(?,?,?,?)').bind(code,u.id,u.branch_id,Date.now()+5*60*1000).run();
+    return json({ok:true,code,pair_id:result.meta.last_row_id,expires_in:300});
+   }
+   if(path==='/api/scanner/events'&&req.method==='GET'){
+    if(u.role!=='cashier')return json({error:'Hanya akun Kasir yang dapat mengambil hasil scan.'},403);
+    const pair=await env.DB.prepare('SELECT id FROM scanner_pairs WHERE user_id=? AND branch_id=? AND expires_at>? ORDER BY id DESC LIMIT 1').bind(u.id,u.branch_id,Date.now()).first();
+    if(!pair)return json({events:[],paired:false});
+    const rows=await env.DB.prepare('SELECT id,barcode FROM scanner_events WHERE pair_id=? AND consumed=0 ORDER BY id LIMIT 20').bind(pair.id).all();
+    if(rows.results.length)await env.DB.prepare('UPDATE scanner_events SET consumed=1 WHERE pair_id=? AND consumed=0').bind(pair.id).run();
+    return json({events:rows.results,paired:true});
+   }
    if(path==='/api/logout'&&req.method==='POST'){const raw=req.headers.get('authorization')?.replace(/^Bearer\s+/i,'');if(raw){const h=await digest(raw);await env.DB.prepare('DELETE FROM sessions WHERE token_hash=?').bind(h).run();await env.DB.prepare('DELETE FROM applicator_sessions WHERE token_hash=?').bind(h).run();}return json({ok:true});}
    if(path==='/api/me')return json({user:{id:u.id,name:u.name,username:u.username,role:u.role,role_label:roleLabel(u.role),branch_id:u.branch_id}});
    if(path==='/api/branches'&&req.method==='GET'){const rows=await env.DB.prepare(['owner','applicator'].includes(u.role)?'SELECT * FROM branches WHERE active=1 ORDER BY id':'SELECT * FROM branches WHERE id=? AND active=1').bind(...(['owner','applicator'].includes(u.role)?[]:[u.branch_id])).all();return json({branches:rows.results});}
