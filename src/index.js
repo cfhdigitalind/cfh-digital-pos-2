@@ -166,7 +166,7 @@ export default {
    }
    if(path==='/api/stock-in'&&req.method==='POST'){
     if(!['applicator','owner','admin','manager'].includes(u.role))return json({error:'Akun ini tidak memiliki izin menambah stok.'},403);
-    const b=await body(req),barcode=String(b.barcode||'').trim(),name=String(b.name||'').trim(),qty=Math.floor(Number(b.quantity)),branch=['applicator','owner'].includes(u.role)?Number(b.branch_id||u.branch_id):Number(u.branch_id);
+    const b=await body(req),barcode=String(b.barcode||'').trim(),name=String(b.name||'').trim(),qty=Math.floor(Number(b.quantity)),price=Math.max(0,Math.floor(Number(b.price)||0)),cost=Math.max(0,Math.floor(Number(b.cost)||0)),branch=['applicator','owner'].includes(u.role)?Number(b.branch_id||u.branch_id):Number(u.branch_id);
     if(!/^\\d{8,14}$/.test(barcode)||!name||!Number.isSafeInteger(qty)||qty<1||qty>100000)return json({error:'Barcode, nama produk, dan jumlah stok harus diisi dengan benar.'},400);
     if(!allowedBranch(u,branch))return json({error:'Akses cabang ditolak.'},403);
     const existing=await env.DB.prepare('SELECT id,name,stock FROM products WHERE barcode=? AND branch_id=? AND active=1 ORDER BY id LIMIT 1').bind(barcode,branch).first();
@@ -176,7 +176,7 @@ export default {
      const updated=await env.DB.prepare('SELECT id,name,barcode,stock FROM products WHERE id=?').bind(existing.id).first();
      return json({ok:true,created:false,product:updated,added:qty});
     }
-    const result=await env.DB.prepare('INSERT INTO products(name,sku,barcode,price,cost,stock,branch_id) VALUES(?,?,?,?,?,?,?)').bind(name,barcode,barcode,0,0,qty,branch).run();
+    if(price<=0)return json({error:'Produk baru wajib memiliki harga jual lebih dari 0.'},400);\n    const result=await env.DB.prepare('INSERT INTO products(name,sku,barcode,price,cost,stock,branch_id) VALUES(?,?,?,?,?,?,?)').bind(name,barcode,barcode,price,cost,qty,branch).run();
     await log(env.DB,u,'CREATE_PRODUCT_STOCK_IN',name+' / '+qty+' (barcode '+barcode+')');
     return json({ok:true,created:true,product:{id:result.meta.last_row_id,name,barcode,stock:qty},added:qty});
    }
