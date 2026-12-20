@@ -188,9 +188,10 @@ export default {
     await log(env.DB,u,'UPDATE_USER',rawId);return json({ok:true});
    }
    if(path==='/api/barcode-lookup'&&req.method==='GET'){
-    const code=String(url.searchParams.get('code')||'').trim();
+    const code=String(url.searchParams.get('code')||'').trim(),branch=Number(url.searchParams.get('branch'));
     if(!/^\d{8,14}$/.test(code))return json({error:'Barcode harus 8–14 digit.'},400);
-    const cached=await env.DB.prepare('SELECT id,name,barcode,price,cost,stock FROM products WHERE barcode=? AND active=1 ORDER BY id LIMIT 1').bind(code).first();
+    if(!Number.isInteger(branch)||branch<1||!allowedBranch(u,branch))return json({error:'Pilih cabang yang dapat diakses akun Anda.'},400);
+    const cached=await env.DB.prepare('SELECT id,name,barcode,price,cost,stock FROM products WHERE barcode=? AND branch_id=? AND active=1 ORDER BY id LIMIT 1').bind(code,branch).first();
     if(cached)return json({found:true,source:'database',product:cached});
     const catalogs=['world.openfoodfacts.org','world.openproductsfacts.org','world.openbeautyfacts.org'];
     for(const host of catalogs){
