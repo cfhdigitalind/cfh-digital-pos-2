@@ -21,6 +21,9 @@ Aplikasi kasir multi-cabang berbasis Cloudflare Workers + D1.
 
 Schema D1 dibuat otomatis oleh Worker saat API pertama kali dipanggil. File `schema.sql` juga disediakan untuk referensi/manual setup.
 
+## Deploy otomatis
+Repository ini disiapkan untuk Cloudflare Workers Builds (integrasi Git langsung). Setelah repository terhubung ke Worker dan branch produksi `main` dipilih, setiap commit/push ke `main` akan memulai build dan deploy otomatis. Pantau hasilnya di Cloudflare > Worker > Deployments > View build history.
+
 ## Catatan keamanan
 - Gunakan kata sandi kuat minimal 8 karakter.
 - Jangan membagikan akun Owner.
