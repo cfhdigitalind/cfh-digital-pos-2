@@ -52,7 +52,7 @@ public class MainActivity extends Activity {
                 else { pendingRequest = request; requestPermissions(new String[]{Manifest.permission.CAMERA}, CAMERA_REQUEST); }
             }
         });
-        if (savedInstanceState == null) webView.loadUrl("https://cfh-digital-pos-2.cfhdigitalind.workers.dev/");
+        if (savedInstanceState == null) webView.loadUrl("https://cfh-digital-pos-2.cfhdigitalind.workers.dev/stok.html");
         else webView.restoreState(savedInstanceState);
     }
 
