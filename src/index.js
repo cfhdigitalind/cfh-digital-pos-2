@@ -254,14 +254,15 @@ export default {
    const productMatch=path.match(/^\/api\/products\/(\d+)$/);
    if(productMatch&&req.method==='PUT'){
     if(!['applicator','owner','admin','manager'].includes(u.role))return json({error:'Tidak memiliki izin mengubah produk.'},403);
-    const id=Number(productMatch[1]),b=await body(req),price=Number(b.price),stock=Number(b.stock);
+    const id=Number(productMatch[1]),b=await body(req),price=Number(b.price),stockAdd=Number(b.stock_add);
     if(!Number.isSafeInteger(price)||price<=0)return json({error:'Harga jual harus lebih dari 0.'},400);
-    if(!Number.isSafeInteger(stock)||stock<0)return json({error:'Stok harus berupa angka bulat 0 atau lebih.'},400);
-    const p=await env.DB.prepare('SELECT id,name,branch_id FROM products WHERE id=? AND active=1').bind(id).first();
+    if(!Number.isSafeInteger(stockAdd)||stockAdd<1)return json({error:'Jumlah tambahan stok harus minimal 1.'},400);
+    const p=await env.DB.prepare('SELECT id,name,branch_id,stock FROM products WHERE id=? AND active=1').bind(id).first();
     if(!p||!allowedBranch(u,p.branch_id))return json({error:'Produk tidak ditemukan atau akses cabang ditolak.'},404);
-    await env.DB.prepare('UPDATE products SET price=?,stock=?,updated_at=CURRENT_TIMESTAMP WHERE id=?').bind(price,stock,id).run();
-    await log(env.DB,u,'UPDATE_PRODUCT_PRICE_STOCK',p.name+' / harga jual Rp '+price+' / stok '+stock);
-    return json({ok:true,id,price,stock});
+    await env.DB.prepare('UPDATE products SET price=?,stock=stock+?,updated_at=CURRENT_TIMESTAMP WHERE id=?').bind(price,stockAdd,id).run();
+    const newStock=Number(p.stock)+stockAdd;
+    await log(env.DB,u,'ADD_PRODUCT_STOCK',p.name+' / harga jual Rp '+price+' / stok masuk '+stockAdd+' / stok akhir '+newStock);
+    return json({ok:true,id,price,stock:newStock,stock_added:stockAdd});
    }
 
    if(path.startsWith('/api/products/')&&req.method==='DELETE'){
